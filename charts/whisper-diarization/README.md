@@ -40,3 +40,36 @@ collapses everyone into 1 speaker on mono Discord/screen-record audio, and demuc
 `--diarizer sortformer` (NVIDIA's end-to-end model, separated 4 speakers where `msdd` gave 1),
 `--suppress_numerals`, `--whisper-model large-v3`. Override via `--set diarize.<field>=...` — see
 `values.yaml` for all knobs (language, batch size, HF token, resource limits, etc).
+
+## Optional: HTTP API
+
+A thin FastAPI front-end that accepts an audio/video file over HTTP, submits a Job identical in
+shape to the one above per request, waits for it, and returns the speaker-labelled transcript (or
+SRT via `?format=srt`).
+
+Build and import the image once (no registry needed, same trick used for the main GPU image):
+
+```bash
+docker build -f api/Dockerfile -t whisper-diarization-api:local .
+docker save whisper-diarization-api:local | sudo k3s ctr images import -
+```
+
+Install as its own release, `job.enabled=false` since this release only runs the API:
+
+```bash
+helm install diar-api ./charts/whisper-diarization -n whisper-diarization --create-namespace \
+  --set api.enabled=true \
+  --set job.enabled=false
+```
+
+Call it:
+
+```bash
+kubectl port-forward -n whisper-diarization svc/diar-api-api 8080:80 &
+curl -F file=@meeting.m4a "http://localhost:8080/v1/transcribe" -o meeting.txt
+curl -F file=@meeting.m4a "http://localhost:8080/v1/transcribe?format=srt" -o meeting.srt
+```
+
+`--set api.apiKey=<secret>` gates requests behind a required `X-API-Key` header. Query params
+(`no_stem`, `suppress_numerals`, `whisper_model`, `batch_size`, `language`, `diarizer`, `format`)
+override the chart's `diarize.*` defaults per request.

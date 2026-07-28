@@ -65,3 +65,30 @@ huggingface:
 
 nodeSelector: {}
 tolerations: []
+
+# -----------------------------------------------------------------------------
+# HTTP API (own release, e.g. `helm install diar-api ./charts/whisper-diarization
+# --set api.enabled=true --set job.enabled=false`). Accepts an audio/video file
+# over HTTP, creates a diarization Job per request (same shape as
+# templates/job.yaml), waits for it, and returns the transcript or SRT. Build
+# the image first:
+#   docker build -f api/Dockerfile -t whisper-diarization-api:local .
+#   docker save whisper-diarization-api:local | sudo k3s ctr images import -
+# -----------------------------------------------------------------------------
+api:
+  enabled: false
+  replicas: 1
+  image:
+    repository: whisper-diarization-api
+    tag: local
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 80
+  # Optional shared secret; when set, callers must send header X-API-Key.
+  apiKey: ""
+  job:
+    ttlSecondsAfterFinished: 600
+    activeDeadlineSeconds: 7200
+    pollTimeoutSeconds: 7200
+  resources: {}
