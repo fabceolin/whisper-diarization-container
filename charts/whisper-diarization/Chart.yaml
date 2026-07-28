@@ -1,0 +1,6 @@
+apiVersion: v2
+name: whisper-diarization
+description: Run fabceolin/whisper-diarization-container transcription+diarization Jobs on k3s.
+type: application
+version: 0.1.0
+appVersion: "gpu"

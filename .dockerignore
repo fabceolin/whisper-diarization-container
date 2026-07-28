@@ -1,0 +1,16 @@
+.git
+.gitignore
+.DS_Store
+log/
+outputs/
+models/
+data/
+*.log
+*.wav
+*.mp3
+*.m4a
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.ogg

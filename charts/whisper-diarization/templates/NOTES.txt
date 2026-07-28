@@ -1,0 +1,11 @@
+{{- if .Values.job.enabled }}
+Diarization Job "{{ include "whisper-diarization.jobName" . }}" submitted.
+
+Follow it:
+  kubectl logs -f job/{{ include "whisper-diarization.jobName" . }}
+  kubectl get job {{ include "whisper-diarization.jobName" . }}
+
+Output lands next to the input, under: {{ .Values.hostPaths.data }}
+  <name>.txt  -- speaker-labelled transcript
+  <name>.srt  -- subtitles
+{{- end }}

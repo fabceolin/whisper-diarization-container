@@ -1,0 +1,67 @@
+# Job-per-audio-file chart, same pattern as unlimited-ocr-container's Helm chart:
+# `helm install diar-doc1 ./charts/whisper-diarization --set diarize.input=meeting.m4a`
+# per file, 1 GPU per Job. Reuses whatever nvidia-device-plugin pool is already
+# installed on the cluster (e.g. unlimited-ocr-container's ocr-gpu-infra release)
+# -- no separate device plugin here, just a "nvidia.com/gpu" resource request.
+
+job:
+  enabled: true
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 0
+  # Diarization + large-v3 transcription of a long recording can take a while.
+  activeDeadlineSeconds: 7200
+
+image:
+  repository: ghcr.io/fabceolin/whisper-diarization-container
+  tag: gpu
+  pullPolicy: IfNotPresent
+
+runtimeClassName: nvidia
+
+# Mirrors ~/diarize_bullet.sh's proven-working flags (msdd + demucs collapses
+# multi-speaker mono meeting recordings to 1 speaker and demucs OOMs; sortformer
+# + --no-stem is the fix).
+diarize:
+  # Path *inside the container* under /data. Output (<name>.txt + <name>.srt)
+  # is written next to it by the upstream script -- same directory, no
+  # separate output path.
+  input: audio.wav
+  # true -> passes --no-stem (skip demucs vocal separation).
+  noStem: true
+  # true -> passes --suppress_numerals (digits become words; helps alignment).
+  suppressNumerals: true
+  whisperModel: large-v3
+  batchSize: 8
+  # Empty string omits --language (auto-detect). "pt" matches this cluster's
+  # common use case.
+  language: "pt"
+  diarizer: sortformer # msdd | sortformer
+
+# GPU resource requested by the Job. Matches whatever pool the cluster's
+# nvidia-device-plugin advertises (see unlimited-ocr-container's chart README
+# for this cluster's GPU partitioning notes).
+resources:
+  gpuCount: 1
+  gpuResourceName: "nvidia.com/gpu"
+  cpu: ""
+  memory: ""
+
+# Host directories on the k3s node (single-node cluster), mounted via hostPath.
+hostPaths:
+  # Read-write: holds the input audio/video AND the output .txt/.srt written
+  # next to it by the upstream script.
+  data: /srv/whisper-diarization/data
+  # Whole cache dir (HF_HOME + NeMo's own ~/.cache/torch/NeMo + anything else),
+  # mounted at /root/.cache in the container -- avoids re-downloading models
+  # (faster-whisper, ctc-forced-aligner, NeMo MSDD/Sortformer, punctuation)
+  # on every Job run.
+  cache: /srv/whisper-diarization/cache
+
+huggingface:
+  # Plaintext token (dev convenience). Prefer existingSecret for anything shared.
+  token: ""
+  existingSecret: ""
+  existingSecretKey: HF_TOKEN
+
+nodeSelector: {}
+tolerations: []
