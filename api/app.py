@@ -231,7 +231,10 @@ def transcribe(
     transcript. Simple, but a long file can outlast intermediary timeouts (e.g.
     Cloudflare's fixed ~100s edge timeout) even though the job keeps running
     server-side. Prefer /v1/transcribe/async for anything that might take more
-    than a minute or two -- diarization jobs routinely do."""
+    than a minute or two -- diarization jobs routinely do. On failure -- job
+    failure, timeout, or success with no output -- the Job and its data are
+    left in place (until DIAR_JOB_TTL_SECONDS) instead of being wiped, so
+    `kubectl logs job/<name>` stays inspectable."""
     check_api_key(x_api_key)
     request_id, job_name, work_dir = submit_job(
         file, no_stem, suppress_numerals, whisper_model, batch_size, language, diarizer
@@ -239,18 +242,20 @@ def transcribe(
 
     try:
         wait_for_job(job_name)
-        text = read_result(work_dir, format)
-        media_type = "text/plain" if format == "txt" else "application/x-subrip"
-        return PlainTextResponse(
-            text, media_type=media_type, headers={"X-Request-Id": request_id}
-        )
     except JobFailed as e:
-        raise HTTPException(502, f"diarization job failed: {e}")
+        raise HTTPException(
+            502, f"diarization job failed: {e} (inspect: kubectl logs -n {NAMESPACE} job/{job_name})"
+        )
     except JobTimeout as e:
         raise HTTPException(504, str(e))
-    finally:
-        cleanup_job(job_name)
-        shutil.rmtree(work_dir, ignore_errors=True)
+
+    text = read_result(work_dir, format)  # raises 500 without touching the Job/dir if empty
+    cleanup_job(job_name)
+    shutil.rmtree(work_dir, ignore_errors=True)
+    media_type = "text/plain" if format == "txt" else "application/x-subrip"
+    return PlainTextResponse(
+        text, media_type=media_type, headers={"X-Request-Id": request_id}
+    )
 
 
 @app.post("/v1/transcribe/async", status_code=202)
@@ -288,9 +293,12 @@ def transcribe_async_result(
 ):
     """Poll for the result of a job submitted via POST /v1/transcribe/async.
     202 {"status": "queued"} while waiting on a free GPU, 202 {"status": "running"}
-    once actually processing, 200 with the transcript once it's done (result is
-    consumed on read: the Job and its data are cleaned up after this call
-    returns it), 502 if the job failed, 404 for an unknown request_id."""
+    once actually processing, 200 with the transcript once it's done, 502 if
+    the job failed, 404 for an unknown request_id. Only a successful read
+    cleans up the Job and its data (consumed on read); a failure -- either the
+    Job itself failing, or it succeeding but producing no output -- leaves
+    both in place so `kubectl logs job/<name>` and the raw output dir stay
+    inspectable until the Job's own TTL (DIAR_JOB_TTL_SECONDS) sweeps them."""
     check_api_key(x_api_key)
     job_name = f"diar-api-{request_id}"
     work_dir = job_paths(request_id)
@@ -303,19 +311,17 @@ def transcribe_async_result(
         raise
 
     if status.succeeded:
-        try:
-            text = read_result(work_dir, format)
-            media_type = "text/plain" if format == "txt" else "application/x-subrip"
-            return PlainTextResponse(
-                text, media_type=media_type, headers={"X-Request-Id": request_id}
-            )
-        finally:
-            cleanup_job(job_name)
-            shutil.rmtree(work_dir, ignore_errors=True)
-
-    if status.failed:
+        text = read_result(work_dir, format)  # raises 500 without touching the Job/dir if empty
         cleanup_job(job_name)
         shutil.rmtree(work_dir, ignore_errors=True)
-        raise HTTPException(502, f"diarization job failed: {job_name}")
+        media_type = "text/plain" if format == "txt" else "application/x-subrip"
+        return PlainTextResponse(
+            text, media_type=media_type, headers={"X-Request-Id": request_id}
+        )
+
+    if status.failed:
+        raise HTTPException(
+            502, f"diarization job failed: {job_name} (inspect: kubectl logs -n {NAMESPACE} job/{job_name})"
+        )
 
     return JSONResponse({"request_id": request_id, "status": job_phase(job_name)}, status_code=202)
