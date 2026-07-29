@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, File, Header, HTTPException, Query, UploadFile
-from fastapi.responses import PlainTextResponse
+from fastapi import Path as PathParam
+from fastapi.responses import JSONResponse, PlainTextResponse
 from kubernetes import client, config
 
 NAMESPACE = os.environ.get("DIAR_NAMESPACE", "default")
@@ -39,6 +40,7 @@ DATA_DIR = Path("/data")
 
 config.load_incluster_config()
 batch_v1 = client.BatchV1Api()
+core_v1 = client.CoreV1Api()
 
 app = FastAPI(title="whisper-diarization-api")
 
@@ -147,6 +149,67 @@ def cleanup_job(job_name: str):
         pass
 
 
+def job_paths(request_id: str) -> Path:
+    return DATA_DIR / f"api-{request_id}"
+
+
+def job_phase(job_name: str) -> str:
+    """"queued" until the Job's Pod is actually Running -- distinguishes
+    waiting on a free GPU (Pending) from doing real work (Running), since
+    Job status alone (.status.active) doesn't tell them apart."""
+    pods = core_v1.list_namespaced_pod(namespace=NAMESPACE, label_selector=f"job-name={job_name}").items
+    return "running" if any(p.status.phase == "Running" for p in pods) else "queued"
+
+
+def safe_ext(filename: Optional[str], default: str = ".wav") -> str:
+    """Extension of the uploaded filename, or `default` if missing/unsafe.
+    The upload is stored as `input<ext>` rather than the raw filename: diarize.py
+    derives its output names from the input's stem, so this also makes the
+    output path (`input.txt` / `input.srt`) deterministic for the async result
+    lookup, and avoids using client-controlled text as a path component."""
+    ext = Path(filename or "").suffix
+    if not ext or "/" in ext or "\\" in ext or len(ext) > 10:
+        return default
+    return ext
+
+
+def submit_job(
+    file: UploadFile,
+    no_stem: bool,
+    suppress_numerals: bool,
+    whisper_model: str,
+    batch_size: int,
+    language: str,
+    diarizer: str,
+):
+    """Validate + persist the upload and create the K8s Job. Returns (request_id, job_name, work_dir)."""
+    request_id = uuid.uuid4().hex[:12]
+    work_dir = job_paths(request_id)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    input_name = f"input{safe_ext(file.filename)}"
+
+    try:
+        with (work_dir / input_name).open("wb") as f:
+            shutil.copyfileobj(file.file, f)
+
+        job_manifest, job_name = build_job(
+            request_id, input_name, no_stem, suppress_numerals, whisper_model, batch_size, language, diarizer
+        )
+        batch_v1.create_namespaced_job(namespace=NAMESPACE, body=job_manifest)
+    except Exception:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise
+
+    return request_id, job_name, work_dir
+
+
+def read_result(work_dir: Path, format: str) -> str:
+    out_path = work_dir / f"input.{format}"
+    if not out_path.exists():
+        raise HTTPException(500, "job completed but produced no output")
+    return out_path.read_text(encoding="utf-8-sig")
+
+
 @app.get("/v1/health")
 def health():
     return {"status": "ok"}
@@ -164,31 +227,19 @@ def transcribe(
     format: str = Query("txt", pattern="^(txt|srt)$"),
     x_api_key: Optional[str] = Header(default=None),
 ):
+    """Synchronous: blocks until the diarization job finishes and returns the
+    transcript. Simple, but a long file can outlast intermediary timeouts (e.g.
+    Cloudflare's fixed ~100s edge timeout) even though the job keeps running
+    server-side. Prefer /v1/transcribe/async for anything that might take more
+    than a minute or two -- diarization jobs routinely do."""
     check_api_key(x_api_key)
-
-    request_id = uuid.uuid4().hex[:12]
-    input_name = file.filename or "input.wav"
-    work_dir = DATA_DIR / f"api-{request_id}"
-    work_dir.mkdir(parents=True, exist_ok=True)
-
-    input_path = work_dir / input_name
-    with input_path.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
-
-    job_manifest, job_name = build_job(
-        request_id, input_name, no_stem, suppress_numerals, whisper_model, batch_size, language, diarizer
+    request_id, job_name, work_dir = submit_job(
+        file, no_stem, suppress_numerals, whisper_model, batch_size, language, diarizer
     )
 
     try:
-        batch_v1.create_namespaced_job(namespace=NAMESPACE, body=job_manifest)
         wait_for_job(job_name)
-
-        stem = os.path.splitext(input_name)[0]
-        out_path = work_dir / f"{stem}.{format}"
-        if not out_path.exists():
-            raise HTTPException(500, "job completed but produced no output")
-
-        text = out_path.read_text(encoding="utf-8-sig")
+        text = read_result(work_dir, format)
         media_type = "text/plain" if format == "txt" else "application/x-subrip"
         return PlainTextResponse(
             text, media_type=media_type, headers={"X-Request-Id": request_id}
@@ -200,3 +251,71 @@ def transcribe(
     finally:
         cleanup_job(job_name)
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+@app.post("/v1/transcribe/async", status_code=202)
+def transcribe_async_submit(
+    file: UploadFile = File(...),
+    no_stem: bool = Query(DEFAULT_NO_STEM),
+    suppress_numerals: bool = Query(DEFAULT_SUPPRESS_NUMERALS),
+    whisper_model: str = Query(DEFAULT_WHISPER_MODEL),
+    batch_size: int = Query(int(DEFAULT_BATCH_SIZE), ge=0, le=64),
+    language: str = Query(DEFAULT_LANGUAGE),
+    diarizer: str = Query(DEFAULT_DIARIZER, pattern="^(msdd|sortformer)$"),
+    x_api_key: Optional[str] = Header(default=None),
+):
+    """Asynchronous: creates the Job and returns immediately with a request_id.
+    Poll GET /v1/transcribe/async/{request_id} for the result -- avoids any
+    client- or proxy-side timeout on the upload connection since it never
+    waits on the job. `format` is picked at result time, not here: both .txt
+    and .srt are always produced."""
+    check_api_key(x_api_key)
+    request_id, _job_name, _work_dir = submit_job(
+        file, no_stem, suppress_numerals, whisper_model, batch_size, language, diarizer
+    )
+    return JSONResponse(
+        {"request_id": request_id, "status": "queued", "result_url": f"/v1/transcribe/async/{request_id}"},
+        status_code=202,
+        headers={"X-Request-Id": request_id},
+    )
+
+
+@app.get("/v1/transcribe/async/{request_id}")
+def transcribe_async_result(
+    request_id: str = PathParam(..., pattern="^[0-9a-f]{12}$"),
+    format: str = Query("txt", pattern="^(txt|srt)$"),
+    x_api_key: Optional[str] = Header(default=None),
+):
+    """Poll for the result of a job submitted via POST /v1/transcribe/async.
+    202 {"status": "queued"} while waiting on a free GPU, 202 {"status": "running"}
+    once actually processing, 200 with the transcript once it's done (result is
+    consumed on read: the Job and its data are cleaned up after this call
+    returns it), 502 if the job failed, 404 for an unknown request_id."""
+    check_api_key(x_api_key)
+    job_name = f"diar-api-{request_id}"
+    work_dir = job_paths(request_id)
+
+    try:
+        status = batch_v1.read_namespaced_job_status(name=job_name, namespace=NAMESPACE).status
+    except client.exceptions.ApiException as e:
+        if e.status == 404:
+            raise HTTPException(404, f"unknown request_id: {request_id}")
+        raise
+
+    if status.succeeded:
+        try:
+            text = read_result(work_dir, format)
+            media_type = "text/plain" if format == "txt" else "application/x-subrip"
+            return PlainTextResponse(
+                text, media_type=media_type, headers={"X-Request-Id": request_id}
+            )
+        finally:
+            cleanup_job(job_name)
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    if status.failed:
+        cleanup_job(job_name)
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(502, f"diarization job failed: {job_name}")
+
+    return JSONResponse({"request_id": request_id, "status": job_phase(job_name)}, status_code=202)
