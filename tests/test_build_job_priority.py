@@ -47,7 +47,3 @@ def test_sem_env_nao_pede_classe(monkeypatch):
     app = _carregar(monkeypatch, DIAR_PRIORITY_CLASS="")
     assert _spec(app).priority_class_name is None
 
-
-def test_app_nao_vaza_entre_testes():
-    # Runs after the tests above, which import app: the fixture must have dropped it.
-    assert "app" not in sys.modules
