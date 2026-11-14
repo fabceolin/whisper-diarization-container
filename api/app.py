@@ -23,6 +23,8 @@ IMAGE = os.environ["DIAR_IMAGE"]
 RUNTIME_CLASS = os.environ.get("DIAR_RUNTIME_CLASS", "nvidia")
 GPU_COUNT = os.environ.get("DIAR_GPU_COUNT", "1")
 GPU_RESOURCE_NAME = os.environ.get("DIAR_GPU_RESOURCE_NAME", "nvidia.com/gpu")
+# PriorityClass for Jobs that request GPUs; empty = cluster default.
+PRIORITY_CLASS = os.environ.get("DIAR_PRIORITY_CLASS", "")
 HOST_DATA_DIR = os.environ["DIAR_HOST_DATA_DIR"]
 HOST_CACHE_DIR = os.environ["DIAR_HOST_CACHE_DIR"]
 DEFAULT_NO_STEM = os.environ.get("DIAR_NO_STEM", "true").lower() == "true"
@@ -93,6 +95,8 @@ def build_job(
     pod_spec = client.V1PodSpec(
         restart_policy="Never",
         runtime_class_name=RUNTIME_CLASS,
+        # Every Job here asks for a GPU (limit above), so every Job gets the class.
+        priority_class_name=PRIORITY_CLASS or None,
         containers=[container],
         volumes=[
             client.V1Volume(

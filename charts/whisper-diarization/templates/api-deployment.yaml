@@ -33,6 +33,8 @@ spec:
               value: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
             - name: DIAR_RUNTIME_CLASS
               value: {{ .Values.runtimeClassName }}
+            - name: DIAR_PRIORITY_CLASS
+              value: {{ .Values.api.priorityClass | quote }}
             - name: DIAR_GPU_COUNT
               value: "{{ .Values.resources.gpuCount }}"
             - name: DIAR_GPU_RESOURCE_NAME

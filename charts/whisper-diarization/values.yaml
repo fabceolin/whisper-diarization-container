@@ -78,6 +78,8 @@ tolerations: []
 api:
   enabled: false
   replicas: 1
+  # PriorityClass of the per-request Jobs that ask for a GPU; "" = none.
+  priorityClass: gpu-opportunistic
   image:
     repository: whisper-diarization-api
     tag: local
