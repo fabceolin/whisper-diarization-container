@@ -13,6 +13,14 @@ ENV = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _isola_app():
+    """Keep api/app.py out of sys.modules before and after every test."""
+    sys.modules.pop("app", None)
+    yield
+    sys.modules.pop("app", None)
+
+
 def _carregar(monkeypatch, **env):
     """Set env, stub the in-cluster config and import a fresh api/app.py."""
     monkeypatch.delenv("DIAR_PRIORITY_CLASS", raising=False)
@@ -20,8 +28,6 @@ def _carregar(monkeypatch, **env):
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(config, "load_incluster_config", lambda: None)
     monkeypatch.syspath_prepend(str(ROOT / "api"))
-    # Drop the module after the test so other tests never see a stale copy.
-    monkeypatch.delitem(sys.modules, "app", raising=False)
     return importlib.import_module("app")
 
 
@@ -40,3 +46,8 @@ def test_job_carrega_a_classe_oportunista(monkeypatch):
 def test_sem_env_nao_pede_classe(monkeypatch):
     app = _carregar(monkeypatch, DIAR_PRIORITY_CLASS="")
     assert _spec(app).priority_class_name is None
+
+
+def test_app_nao_vaza_entre_testes():
+    # Runs after the tests above, which import app: the fixture must have dropped it.
+    assert "app" not in sys.modules
