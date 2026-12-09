@@ -93,6 +93,15 @@ successful `GET` returns it.
 the chart's `diarize.*` defaults per request on submission; `format` is picked at result time on
 either endpoint flavor.
 
+Optional `hotwords` (comma-separated names, at most 1000 characters, for example
+`?hotwords=Odalys,%20QuorvaTech,%20Tiberius`) runs a second Whisper pass with these names as hotwords.
+The plain pass stays the transcript; only short spans where the second pass has a listed name and
+the plain pass has none are taken from it (`scripts/hotwords_merge.py`). Reason: with a prompt,
+batched Whisper can replace a 30-second window with a hallucination ("Thank you for watching"), and
+the merge never lets that window replace plain text. Cost: one more Whisper pass (about 45 s of GPU
+for 20 min of audio). The job log lists each fix (`hotwords: 'oddities' -> 'Odalys'`). Without the
+parameter the Job is the same as before.
+
 On a cluster running a local registry mirror (see
 [unlimited-ocr-container's chart README](https://github.com/fabceolin/unlimited-ocr-container/blob/main/charts/unlimited-ocr/README.md#local-registry-mirror-this-cluster)
 for how `dev` sets this up), push the API image there instead of `k3s ctr images import` and add

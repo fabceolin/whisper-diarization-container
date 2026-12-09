@@ -1,0 +1,50 @@
+--- a/diarize.py
++++ b/diarize.py
+@@ -93,6 +93,14 @@
+     help="Choose the diarization model to use",
+ )
+ 
++parser.add_argument(
++    "--hotwords",
++    type=str,
++    default=None,
++    help="Comma-separated names to boost. Runs a second Whisper pass with these hotwords "
++    "and takes only the name fixes from it (see hotwords_merge.py).",
++)
++
+ args = parser.parse_args()
+ language = process_language_arg(args.language, args.model_name)
+ 
+@@ -149,6 +157,32 @@
+ 
+ full_transcript = "".join(segment.text for segment in transcript_segments)
+ 
++if args.hotwords:
++    from hotwords_merge import merge
++
++    if args.batch_size > 0:
++        boosted_segments, _ = whisper_pipeline.transcribe(
++            audio_waveform,
++            language,
++            suppress_tokens=suppress_tokens,
++            batch_size=args.batch_size,
++            hotwords=args.hotwords,
++        )
++    else:
++        boosted_segments, _ = whisper_model.transcribe(
++            audio_waveform,
++            language,
++            suppress_tokens=suppress_tokens,
++            vad_filter=True,
++            hotwords=args.hotwords,
++        )
++    full_transcript, hotword_fixes = merge(
++        full_transcript, "".join(segment.text for segment in boosted_segments), args.hotwords
++    )
++    logging.warning("hotwords: %d name fixes", len(hotword_fixes))
++    for old, new in hotword_fixes:
++        logging.warning("hotwords: %r -> %r", old, new)
++
+ # clear gpu vram
+ del whisper_model, whisper_pipeline
+ torch.cuda.empty_cache()

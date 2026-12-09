@@ -37,6 +37,8 @@ JOB_TTL_SECONDS = int(os.environ.get("DIAR_JOB_TTL_SECONDS", "600"))
 JOB_ACTIVE_DEADLINE = int(os.environ.get("DIAR_JOB_ACTIVE_DEADLINE", "7200"))
 POLL_TIMEOUT_SECONDS = int(os.environ.get("DIAR_POLL_TIMEOUT_SECONDS", "7200"))
 API_KEY = os.environ.get("DIAR_API_KEY", "")
+# Whisper keeps at most ~223 prompt tokens; a longer list is cut by faster-whisper.
+HOTWORDS_MAX_CHARS = 1000
 
 DATA_DIR = Path("/data")
 
@@ -69,6 +71,7 @@ def build_job(
     batch_size: int,
     language: str,
     diarizer: str,
+    hotwords: str = "",
 ):
     args = ["--audio", f"/data/api-{request_id}/{input_name}"]
     if no_stem:
@@ -79,6 +82,10 @@ def build_job(
     if language:
         args += ["--language", language]
     args += ["--device", "cuda", "--diarizer", diarizer]
+    if hotwords.strip():
+        # Opt-in second Whisper pass; without it the Job is the same as before.
+        # "--hotwords=<value>" keeps argparse from reading a value that starts with "-" as an option.
+        args.append(f"--hotwords={hotwords.strip()}")
 
     container = client.V1Container(
         name="whisper-diarization",
@@ -185,6 +192,7 @@ def submit_job(
     batch_size: int,
     language: str,
     diarizer: str,
+    hotwords: str = "",
 ):
     """Validate + persist the upload and create the K8s Job. Returns (request_id, job_name, work_dir)."""
     request_id = uuid.uuid4().hex[:12]
@@ -197,7 +205,15 @@ def submit_job(
             shutil.copyfileobj(file.file, f)
 
         job_manifest, job_name = build_job(
-            request_id, input_name, no_stem, suppress_numerals, whisper_model, batch_size, language, diarizer
+            request_id,
+            input_name,
+            no_stem,
+            suppress_numerals,
+            whisper_model,
+            batch_size,
+            language,
+            diarizer,
+            hotwords,
         )
         batch_v1.create_namespaced_job(namespace=NAMESPACE, body=job_manifest)
     except Exception:
@@ -228,6 +244,7 @@ def transcribe(
     batch_size: int = Query(int(DEFAULT_BATCH_SIZE), ge=0, le=64),
     language: str = Query(DEFAULT_LANGUAGE),
     diarizer: str = Query(DEFAULT_DIARIZER, pattern="^(msdd|sortformer)$"),
+    hotwords: str = Query("", max_length=HOTWORDS_MAX_CHARS),
     format: str = Query("txt", pattern="^(txt|srt)$"),
     x_api_key: Optional[str] = Header(default=None),
 ):
@@ -241,7 +258,7 @@ def transcribe(
     `kubectl logs job/<name>` stays inspectable."""
     check_api_key(x_api_key)
     request_id, job_name, work_dir = submit_job(
-        file, no_stem, suppress_numerals, whisper_model, batch_size, language, diarizer
+        file, no_stem, suppress_numerals, whisper_model, batch_size, language, diarizer, hotwords
     )
 
     try:
@@ -271,6 +288,7 @@ def transcribe_async_submit(
     batch_size: int = Query(int(DEFAULT_BATCH_SIZE), ge=0, le=64),
     language: str = Query(DEFAULT_LANGUAGE),
     diarizer: str = Query(DEFAULT_DIARIZER, pattern="^(msdd|sortformer)$"),
+    hotwords: str = Query("", max_length=HOTWORDS_MAX_CHARS),
     x_api_key: Optional[str] = Header(default=None),
 ):
     """Asynchronous: creates the Job and returns immediately with a request_id.
@@ -280,7 +298,7 @@ def transcribe_async_submit(
     and .srt are always produced."""
     check_api_key(x_api_key)
     request_id, _job_name, _work_dir = submit_job(
-        file, no_stem, suppress_numerals, whisper_model, batch_size, language, diarizer
+        file, no_stem, suppress_numerals, whisper_model, batch_size, language, diarizer, hotwords
     )
     return JSONResponse(
         {"request_id": request_id, "status": "queued", "result_url": f"/v1/transcribe/async/{request_id}"},

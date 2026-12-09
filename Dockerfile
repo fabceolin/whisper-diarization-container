@@ -37,6 +37,11 @@ WORKDIR /opt/whisper-diarization
 RUN python -m pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124 \
   && python -m pip install -c constraints.txt -r requirements.txt
 
+# Optional --hotwords: a second Whisper pass with the names, merged name-only into the plain pass.
+COPY scripts/hotwords_merge.py /opt/whisper-diarization/hotwords_merge.py
+COPY scripts/diarize-hotwords.patch /tmp/diarize-hotwords.patch
+RUN git apply /tmp/diarize-hotwords.patch && rm /tmp/diarize-hotwords.patch
+
 COPY scripts/entrypoint.sh /usr/local/bin/whisper-diarize
 RUN chmod +x /usr/local/bin/whisper-diarize \
   && mkdir -p /workspace
